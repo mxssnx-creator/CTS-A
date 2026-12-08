@@ -390,7 +390,7 @@ function scoreTypeGate(rows: { pnl: number }[] | undefined): TypeGateRow {
 
 /** Freeze intern indication and tactic tapes once, when the exam ends. Live does not default missing lanes to PF 1. */
 function freezeLiveTypeGate(e: VstEngine) {
-  if (typeGateMem.has(e)) return;
+  if (!e.preEvalDone || internAllPhase(e) || typeGateMem.has(e)) return;
   const indP: Record<string, { pnl: number }[]> = {};
   const tacP: Record<string, { pnl: number }[]> = {};
   for (const c of e.closed) {
@@ -3730,11 +3730,8 @@ export function armUniverse(e: VstEngine, cfg: TacticConfig, _tactic: TacticKind
       if (liveQuality && !liveIndStillPays(e, ind)) continue;
       if ((performingLive(e) || e.liveTape) && !(e.completeSim && paperMode(e))) {
         const gate = typeGateMem.get(e);
-        const indRow = gate?.indications?.[ind];
         const tacRow = gate?.tactics?.[tac];
-        const shortBook = cfgUsesShortRange(cfg);
-        // Mixed-intern indication PF must not blank a proven short combo. Dead tactics stay off.
-        if (!shortBook && gate && indRow && indRow.n >= 4 && !indRow.ok) continue;
+        // Indication eligibility comes from the exact Set after Base evaluation.
         if (gate && tacRow && tacRow.n >= 8 && tacRow.pf + 1e-9 < 0.9 && tacRow.net <= 0) {
           const keepTac =
             Object.keys(e.validRelKeys ?? {}).some((k) => k.startsWith(`${ind}:${tac}:`)) ||
@@ -12471,9 +12468,6 @@ export function lanePassExec(
       if (combo && combo.n >= 4) return combo.ok;
     }
     if (!keepCoordRel(rel) && !shortLane) {
-      const ind = String(rel.indication || "");
-      const scoredInd = e.progressEval?.indications?.[ind];
-      if (ind && scoredInd && scoredInd.n >= 4 && coord.activeInds.length && !coord.activeInds.includes(ind)) return false;
       const play = String(rel.playbook || rel.kind || "");
       const scoredPlay = e.progressEval?.playbooks?.[play];
       if (play && scoredPlay && scoredPlay.n >= 4 && coord.activePlays.length && !coord.activePlays.includes(play)) return false;
