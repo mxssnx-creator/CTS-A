@@ -6,10 +6,10 @@ import { DEFAULT_LOW_RANGE_SOURCES, LOW_RANGE_CATALOG } from "../../../../shared
 import { DEFAULT_LOW_RANGE_GRID } from "../../../../shared/cts-indications/origin/indications/low-range.ts";
 import { relateConfig, type RelateConfig } from "@/lib/desk/relate.ts";
 import { RELATE_LABELS, RELATE_SOURCES } from "../../../../shared/cts-relate/policy.ts";
-import { DEFAULT_PRICE_DISTANCE_GRID } from "@/lib/desk/price-distance-grid";
+import { DEFAULT_PRICE_DISTANCE_GRID, STOP_BANDS } from "@/lib/desk/price-distance-grid";
 import { STRATEGY_PROCESSING_RANGES } from "@/lib/desk/strategy-processing";
 import { DEFAULT_PREHISTORY_HOURS, MAX_PREHISTORY_HOURS } from "../../../lib/desk/prehistory";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { LAST_N_RESEARCH_NS, NEGATIVE_LAST_N_RESEARCH_NS } from "../../../lib/desk/last-n-progress";
 import { Link } from "@tanstack/react-router";
 import {
@@ -332,6 +332,13 @@ export function SettingsView() {
   const setIntervalStrategy = useDesk((s) => s.setIntervalStrategy);
   const lastNProgress = useDesk((s) => s.lastNProgress);
   const setLastNProgress = useDesk((s) => s.setLastNProgress);
+  const [stageWindowsDraft, setStageWindowsDraft] = useState(() => JSON.stringify(lastNProgress.stageBlocks ?? {}, null, 2));
+  const [stageWindowsError, setStageWindowsError] = useState("");
+  useEffect(() => setStageWindowsDraft(JSON.stringify(lastNProgress.stageBlocks ?? {}, null, 2)), [lastNProgress.stageBlocks]);
+  const changeStageConfig = (patch: Parameters<typeof setLastNProgress>[0]) => {
+    try { setLastNProgress(patch); setStageWindowsError(""); }
+    catch (error) { setStageWindowsError(error instanceof Error ? error.message : "Invalid stage windows"); }
+  };
   const evalHours = useDesk((s) => s.evalHours);
   const evalLastNs = useDesk((s) => s.evalLastNs);
   const setEvalHours = useDesk((s) => s.setEvalHours);
@@ -768,7 +775,8 @@ export function SettingsView() {
               <button
                 type="button"
                 className={`${chip} ${chipOff}`}
-                onClick={() => setLastNProgress({ ...DEFAULT_LAST_N_PROGRESS })}
+                onClick={() => changeStageConfig({ ...DEFAULT_LAST_N_PROGRESS, blocks: undefined,
+                  stageLongModes: undefined, stageBlocks: undefined, policies: undefined, negativeFilter: undefined })}
               >
                 Reset last-N
               </button>
@@ -776,7 +784,25 @@ export function SettingsView() {
             <div className="mt-3">
               <p className="mb-1 text-[11px] uppercase tracking-widest text-subtle">Base eval</p>
               <div className="flex flex-wrap gap-1">
-                <BlockPolicyFields value={lastNProgress.blocks} onChange={blocks=>setLastNProgress({blocks})}/>
+                <BlockPolicyFields value={lastNProgress.blocks} onChange={blocks=>changeStageConfig({
+                  blocks, ...(!blocks?.long || !(blocks.short || blocks.minimal) ? { stageLongModes: undefined } : {}),
+                  ...(!blocks ? { stageBlocks: undefined } : {}),
+                })}/>
+                {!!lastNProgress.blocks?.long && !!(lastNProgress.blocks.short || lastNProgress.blocks.minimal) && <>
+                  <button type="button" className={chip} aria-pressed={!!lastNProgress.stageLongModes}
+                    onClick={() => changeStageConfig({ stageLongModes: lastNProgress.stageLongModes ? undefined : {
+                      main: "both", real: "both", exec: "both",
+                    } })}>Independent Base-to-Exec Long lanes</button>
+                  {lastNProgress.stageLongModes && (["main", "real", "exec"] as const).map(stage => {
+                    const modes = lastNProgress.stageLongModes!;
+                    return <label key={stage} className="text-xs">{stage.toUpperCase()} Long <select
+                      value={modes[stage]} onChange={event => changeStageConfig({ stageLongModes: {
+                        ...modes, [stage]: event.target.value as typeof modes[typeof stage],
+                      } })}>
+                      <option value="both">Both</option><option value="inherit">Base Long</option><option value="none">Without Long</option>
+                    </select></label>;
+                  })}
+                </>}
                 {[...new Set([...EVAL_POS_NS,...LAST_N_RESEARCH_NS,...lastNProgress.evalNs])].sort((a,b)=>a-b).map((n) => {
                   const on = lastNProgress.evalNs.includes(n);
                   return (
@@ -796,6 +822,24 @@ export function SettingsView() {
                   );
                 })}
               </div>
+              {lastNProgress.blocks && <label className="mt-2 block text-xs">
+                Independent Main, Real and Exec windows (JSON arrays of complete block policies)
+                <textarea aria-label="Independent stage windows" aria-invalid={!!stageWindowsError}
+                  className="block w-full rounded border bg-transparent p-2 font-mono" rows={4} value={stageWindowsDraft}
+                  onChange={event => setStageWindowsDraft(event.target.value)}
+                  onBlur={() => {
+                    try {
+                      const value = JSON.parse(stageWindowsDraft);
+                      if (!value || typeof value !== "object" || Array.isArray(value))
+                        throw new Error("Stage windows must be a map of stage names to arrays");
+                      setLastNProgress({ stageBlocks: Object.keys(value).length ? value : undefined });
+                      setStageWindowsError("");
+                    } catch (error) {
+                      setStageWindowsError(error instanceof Error ? error.message : "Invalid stage windows");
+                    }
+                  }}/>
+                {stageWindowsError && <span role="alert">{stageWindowsError}</span>}
+              </label>}
             </div>
             <div className="mt-3">
               <p className="mb-1 text-[11px] uppercase tracking-widest text-subtle">Valid execute</p>
@@ -1156,14 +1200,20 @@ export function SettingsView() {
             >
               Trailing {strategyToggles.trailing ? "on" : "off"}
             </button>
-            <button
-              type="button"
-              aria-pressed={priceDistanceGrid.enabled}
-              className={`${chip} ${priceDistanceGrid.enabled ? chipOn : chipOff}`}
-              onClick={() => setCfg({ priceDistanceGrid: { ...priceDistanceGrid, enabled: !priceDistanceGrid.enabled } })}
-            >
-              Exact 0.1% grid {priceDistanceGrid.enabled ? "on" : "off"}
-            </button>
+            <label>Maximum SL / TP ratio
+              <input type="number" min={0.01} max={5} step={0.01} value={priceDistanceGrid.maxStopLossRatio ?? 2.5}
+                onChange={event => {const value = event.currentTarget.valueAsNumber;
+                  if (value > 0 && value <= 5) setCfg({priceDistanceGrid:{...priceDistanceGrid, maxStopLossRatio:value}});}} />
+            </label>
+            {(["short", "long"] as const).map(band => {
+              const spec = STOP_BANDS[band];
+              const selected = priceDistanceGrid.fixedSlBands?.[band] ?? spec.stops;
+              return <fieldset key={band}><legend>Fixed SL for TP {spec.minTpPct}–{spec.maxTpPct}%</legend>
+                {spec.stops.map(value => <button type="button" key={value} aria-pressed={selected.includes(value)}
+                  className={`${chip} ${selected.includes(value) ? chipOn : chipOff}`}
+                  onClick={() => setCfg({priceDistanceGrid:{...priceDistanceGrid, enabled:true, fixedSlBands:{
+                    ...priceDistanceGrid.fixedSlBands, [band]:selected.includes(value) ? selected.filter(v => v !== value) : [...selected,value]}}})}>{value.toFixed(1)}%</button>)}</fieldset>;
+            })}
             <button
               type="button"
               aria-pressed={lowRangeGrid.enabled}
@@ -1174,7 +1224,7 @@ export function SettingsView() {
             </button>
           </div>
           <p className="mb-3 text-xs text-subtle">
-            Native absolute-price coverage: {priceDistanceGrid.stopPcts.length} stops (0.2–2.2%) · {priceDistanceGrid.trailPcts.length} gaps
+            Trailing price gaps · {priceDistanceGrid.trailPcts.length} gaps
             (0.2–2.6%) · fixed and dynamic trailing are separate evaluation lanes. Existing saved desks remain off until enabled.
           </p>
           <p className="mb-3 text-xs text-subtle">

@@ -6,10 +6,8 @@ import {
   EVAL_POS_N,
   EVAL_POS_NS,
   GATED_MIN_PF,
-  LIVE_DISABLE_N,
   LIVE_DISABLE_NS,
   VALID_EXEC_NS,
-  VALID_EXEC_POS_N,
   coordinateLastN,
   decideLastN,
   gatedFloorPf,
@@ -32,6 +30,8 @@ import {
   MAJORITY_MIN_POSITIVE,
   LAST_N_PASS_MODES,
   slimLastNProgress,
+  stageLongPaths,
+  stageWindowPaths,
 } from "./last-n-progress.ts";
 
 const cfgP = sanitizeLastNProgress({
@@ -49,6 +49,41 @@ function wins(n: number, pnl = 1.2) {
 function mixed(good: number, bad: number, gp = 1.4, gl = -0.9) {
   return [...Array.from({ length: good }, () => ({ pnl: gp })), ...Array.from({ length: bad }, () => ({ pnl: gl }))];
 }
+
+it("branches on the exact Base Long at every stage using only admitted parent closes", () => {
+  const cfg = sanitizeLastNProgress({
+    blocks: { long: 2, short: 1, minimal: 1, shortPolarity: "positive", minimalPolarity: "positive" },
+    stageLongModes: { main: "both", real: "both", exec: "both" },
+  });
+  const tape = Array.from({ length: 40 }, (_, i) => ({ id: String(i), tick: 3 * i + 2, holdTicks: 1, pnl: 2 }));
+  assert.deepEqual(stageLongPaths(tape.slice(0, 11), cfg, 150, 1.5, 1.5), [[0, 0, 0]]);
+  const paths = stageLongPaths(tape, cfg, 150, 1.5, 1.5);
+  assert.equal(paths.length, 8);
+  assert.ok(paths.every(path => path.length === 3 && path.every(long => long === 0 || long === 2)));
+  const future = { ...tape[0], tick: 150, pnl: -100 };
+  assert.deepEqual(stageLongPaths([...tape, future], cfg, 150, 1.5, 1.5), paths);
+  assert.deepEqual(stageLongPaths(tape.map(row => ({ ...row, holdTicks: undefined })), cfg, 150, 1.5, 1.5), []);
+});
+
+it("expands each parent's independent stage windows without sharing verdicts for different signs", () => {
+  const base = { long: 2, short: 1, minimal: 1, shortPolarity: "positive" as const, minimalPolarity: "positive" as const };
+  const one = { ...base, long: 0, minimal: 0 };
+  const two = { ...one, short: 2 };
+  const neg = { ...one, shortPolarity: "negative" as const };
+  const tape = Array.from({ length: 100 }, (_, i) => ({ id: String(i), tick: 3 * i + 2, holdTicks: 1, pnl: 2 }));
+  const cfg = sanitizeLastNProgress({ blocks: base, stageBlocks: { main: [one, two], real: [one, two], exec: [one, two] } });
+  const all = stageWindowPaths(tape, cfg, 310, 1.5, 1.5);
+  assert.equal(all.length, 8);
+  assert.equal(new Set(all.map(path => JSON.stringify(path))).size, 8);
+  for (const main of [one, two]) for (const real of [one, two]) for (const exec of [one, two]) {
+    const isolated = sanitizeLastNProgress({ blocks: base, stageBlocks: { main: [main], real: [real], exec: [exec] } });
+    assert.deepEqual(stageWindowPaths(tape, isolated, 310, 1.5, 1.5), [[main, real, exec]]);
+  }
+  const signs = sanitizeLastNProgress({ blocks: base, stageBlocks: { main: [one, neg], real: [one], exec: [one] } });
+  assert.deepEqual(stageWindowPaths(tape, signs, 310, 1.5, 1.5), [[one, one, one]]);
+  assert.throws(() => sanitizeLastNProgress({ blocks: base, stageBlocks: { main: [one, one] } }), /Duplicate/);
+  assert.ok(lastNMaxOf(sanitizeLastNProgress({ blocks: base, stageBlocks: { main: [{ ...two, short: 80 }] } })) > lastNMaxOf(cfg));
+});
 
 describe("multi last-N prefix + modes", () => {
   it("prefix hits match naive slices and stay O(windows) after one prefix", () => {
@@ -304,25 +339,22 @@ describe("multi last-N prefix + modes", () => {
 });
 
 describe("coordinateLastN picks working windows without shrinking settings", () => {
-  it("keeps the full settings grid untouched and returns a slim active set", () => {
+  it("reports every passing window and retains the full settings grid", () => {
     const settings = sanitizeLastNProgress(undefined);
     assert.equal(settings.evalNs.length, EVAL_POS_NS.length);
     assert.deepEqual(settings.validNs, [...VALID_EXEC_NS]);
     assert.deepEqual(settings.disableNs, [...LIVE_DISABLE_NS]);
     const pick = coordinateLastN(wins(60), settings, 1.2, 1.1);
-    assert.ok(pick.evalNs.length >= 1 && pick.evalNs.length <= 3, `eval ${pick.evalNs}`);
-    assert.ok(pick.validNs.length >= 1 && pick.validNs.length <= 3, `valid ${pick.validNs}`);
-    assert.ok(pick.disableNs.length >= 1 && pick.disableNs.length <= 3, `disable ${pick.disableNs}`);
-    assert.ok(pick.disableNs.includes(LIVE_DISABLE_N), "disable keeps primary 12");
-    assert.equal(settings.evalNs.length, 14);
+    assert.deepEqual(pick.evalNs, settings.evalNs.filter((n) => n <= 60));
+    assert.deepEqual(pick.validNs, settings.validNs.filter((n) => n <= 60));
+    assert.deepEqual(pick.disableNs, settings.disableNs.filter((n) => n <= 60));
     assert.equal(pick.mode, "parallel");
     assert.ok(pick.stack >= 1.2);
-    const slim = slimLastNProgress(settings, pick);
-    assert.ok(slim.evalNs.length <= 3);
-    assert.ok(lastNMaxOf(slim) <= lastNMaxOf(settings));
+    const coordinated = slimLastNProgress(settings, pick);
+    assert.deepEqual(coordinated, { ...settings, mode: pick.mode });
+    assert.equal(lastNMaxOf(coordinated), lastNMaxOf(settings));
     assert.equal(pick.bestEval, pick.evalNs[pick.evalNs.length - 1]);
     assert.equal(pick.bestValid, pick.validNs[0]);
-    assert.ok(pick.validNs.every((n) => n >= VALID_EXEC_NS[0]! && n <= VALID_EXEC_POS_N * 2));
   });
 
   it("does not force a failing primary eval N into the active set", () => {
