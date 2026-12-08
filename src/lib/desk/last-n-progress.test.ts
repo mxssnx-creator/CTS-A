@@ -6,10 +6,8 @@ import {
   EVAL_POS_N,
   EVAL_POS_NS,
   GATED_MIN_PF,
-  LIVE_DISABLE_N,
   LIVE_DISABLE_NS,
   VALID_EXEC_NS,
-  VALID_EXEC_POS_N,
   coordinateLastN,
   decideLastN,
   gatedFloorPf,
@@ -341,25 +339,22 @@ describe("multi last-N prefix + modes", () => {
 });
 
 describe("coordinateLastN picks working windows without shrinking settings", () => {
-  it("keeps the full settings grid untouched and returns a slim active set", () => {
+  it("reports every passing window and retains the full settings grid", () => {
     const settings = sanitizeLastNProgress(undefined);
     assert.equal(settings.evalNs.length, EVAL_POS_NS.length);
     assert.deepEqual(settings.validNs, [...VALID_EXEC_NS]);
     assert.deepEqual(settings.disableNs, [...LIVE_DISABLE_NS]);
     const pick = coordinateLastN(wins(60), settings, 1.2, 1.1);
-    assert.ok(pick.evalNs.length >= 1 && pick.evalNs.length <= 3, `eval ${pick.evalNs}`);
-    assert.ok(pick.validNs.length >= 1 && pick.validNs.length <= 3, `valid ${pick.validNs}`);
-    assert.ok(pick.disableNs.length >= 1 && pick.disableNs.length <= 3, `disable ${pick.disableNs}`);
-    assert.ok(pick.disableNs.includes(LIVE_DISABLE_N), "disable keeps primary 12");
-    assert.equal(settings.evalNs.length, 14);
+    assert.deepEqual(pick.evalNs, settings.evalNs.filter((n) => n <= 60));
+    assert.deepEqual(pick.validNs, settings.validNs.filter((n) => n <= 60));
+    assert.deepEqual(pick.disableNs, settings.disableNs.filter((n) => n <= 60));
     assert.equal(pick.mode, "parallel");
     assert.ok(pick.stack >= 1.2);
-    const slim = slimLastNProgress(settings, pick);
-    assert.ok(slim.evalNs.length <= 3);
-    assert.ok(lastNMaxOf(slim) <= lastNMaxOf(settings));
+    const coordinated = slimLastNProgress(settings, pick);
+    assert.deepEqual(coordinated, { ...settings, mode: pick.mode });
+    assert.equal(lastNMaxOf(coordinated), lastNMaxOf(settings));
     assert.equal(pick.bestEval, pick.evalNs[pick.evalNs.length - 1]);
     assert.equal(pick.bestValid, pick.validNs[0]);
-    assert.ok(pick.validNs.every((n) => n >= VALID_EXEC_NS[0]! && n <= VALID_EXEC_POS_N * 2));
   });
 
   it("does not force a failing primary eval N into the active set", () => {

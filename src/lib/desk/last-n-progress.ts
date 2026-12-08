@@ -477,7 +477,7 @@ export function decideLastN(
   return decideLastNFromPrefix(pre, cfg, minPf, basePf);
 }
 
-/** Coordinated active last-N: pick the windows / mode that actually work. Settings grid stays full. */
+/** Summarize the available windows and coordination mode without narrowing the settings grid. */
 export type LastNCoordPick = {
   mode: LastNPassMode;
   independent: boolean;
@@ -490,20 +490,6 @@ export type LastNCoordPick = {
   bestEval: number;
   bestValid: number;
   bestDisable: number;
-  evalHits: LastNWindowHit[];
-  validHits: LastNWindowHit[];
-  disableHits: LastNWindowHit[];
-};
-
-/** Coordinated active last-N: retain every configured window for independent evaluation. */
-export type LastNCoordPick = {
-  mode: LastNPassMode;
-  independent: boolean;
-  combined: boolean;
-  majority: boolean;
-  evalNs: number[];
-  validNs: number[];
-  disableNs: number[];
   evalHits: LastNWindowHit[];
   validHits: LastNWindowHit[];
   disableHits: LastNWindowHit[];
@@ -586,15 +572,14 @@ export function coordinateLastN(
   return coordinateLastNFromPrefix(pre, cfg, minPf, basePf);
 }
 
-/** Settings grid stays full; live / type evals use this slim cfg. */
+/** Apply the selected coordination mode while retaining the configured windows and policies. */
 export function slimLastNProgress(cfg: LastNProgressConfig, pick: LastNCoordPick): LastNProgressConfig {
   return {
+    ...cfg,
     evalNs: [...cfg.evalNs],
     validNs: [...cfg.validNs],
     disableNs: [...cfg.disableNs],
     mode: pick.mode,
-    parallelStack: cfg.parallelStack,
-    parallelVolRatio: cfg.parallelVolRatio,
   };
 }
 
