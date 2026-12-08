@@ -39,7 +39,7 @@ import {
   profitFactor,
   strategiesForKinds,
 } from "./engine.ts";
-import { adjustActiveBlocks, completeConfigSampleKey, simulateHours } from "./vst.ts";
+import { adjustActiveBlocks, completeConfigSampleKey, simulateHours, TICKS_PER_HOUR } from "./vst.ts";
 
 export const HIST_HOURS = [2, 4, 8, 16, 32] as const;
 export const DAYS_HOURS = 72;
@@ -308,10 +308,9 @@ export function overlayLiveTracks(
   }
   return tracks.map((t) => {
     const laneNs = t.ns.map((row) => row.n);
-    const need = Math.max(1, ...laneNs);
     if (!t.executionKey) return t;
     const xs = byLane.get(JSON.stringify([t.strategyId, t.executionKey]));
-    if (!xs || xs.length < need) return t;
+    if (!xs?.length) return t;
     const ns = laneNs.map((n) => {
       const row = pfClosed(xs, n);
       return { ...row, ok: row.ok && row.pf >= minPf };
@@ -328,29 +327,111 @@ export function overlayLiveTracks(
   });
 }
 
+
+/** Exact, settled execution lanes. Every strategy, symbol, tactic, and complete config stays isolated. */
+export function settledLaneTracks(
+  settled: readonly ClosedTrade[],
+  lastNs: readonly number[],
+  minPf: number,
+): LaneEvalTrack[] {
+  const groups = new Map<string, {
+    strategyId: string; symbol: string; tactic: TacticKind; kind: StrategyKind;
+    executionKey: string; rows: ClosedTrade[];
+  }>();
+  for (const row of settled) {
+    if (!row.strategyId || !row.symbol || !row.tactic || !row.kind || row.validExec !== true ||
+        row.protect || row.examFlat) continue;
+    const executionKey = completeConfigSampleKey(row);
+    if (!executionKey) continue;
+    const key = JSON.stringify([row.strategyId, row.symbol, row.tactic, row.kind, executionKey]);
+    const current = groups.get(key);
+    if (current) current.rows.push(row);
+    else groups.set(key, {
+      strategyId: row.strategyId, symbol: row.symbol, tactic: row.tactic, kind: row.kind,
+      executionKey, rows: [row],
+    });
+  }
+  const now = Date.now();
+  return [...groups.entries()].map(([key, group]) => {
+    const newest = [...group.rows].sort((a, b) => (b.tick ?? 0) - (a.tick ?? 0));
+    const ns = lastNs.map(n => {
+      const row = pfClosed(newest, n);
+      return { ...row, ok: row.ok && row.pf >= minPf };
+    });
+    const passing = ns.filter(row => row.ok).length;
+    const needed = Math.min(ns.length, Math.max(2, ns.length - 1));
+    const end = ns[ns.length - 1];
+    return {
+      executionKey: group.executionKey,
+      laneId: key,
+      strategyId: group.strategyId,
+      symbol: group.symbol,
+      tactic: group.tactic,
+      kind: group.kind,
+      ns,
+      evidence: "settled-identity" as const,
+      effective: Boolean(end?.ok) && passing >= needed,
+      lastAt: now,
+    };
+  });
+}
+
+/** Stage-local Last-N evidence includes only exact lanes settled by that stage boundary. */
+export interface StageLaneSummary { samples: number; pf: number; effective: number; valid: number }
+
+export function stageLaneSummary(
+  settled: readonly ClosedTrade[],
+  hour: number,
+  lastNs: readonly number[],
+  minPf: number,
+  ticksPerHour = TICKS_PER_HOUR,
+): StageLaneSummary {
+  const cutoff = hour * ticksPerHour;
+  const own = settled.filter(row => Number.isFinite(row.tick) && row.tick <= cutoff);
+  const tracks = settledLaneTracks(own, lastNs, minPf);
+  const endN = lastNs[lastNs.length - 1];
+  const rows = tracks.filter(track => track.effective)
+    .map(track => track.ns.find(row => row.n === endN) ?? track.ns[track.ns.length - 1]!)
+    .filter(row => row != null);
+  return {
+    samples: rows.length,
+    pf: rows.length ? rows.reduce((sum, row) => sum + row.pf, 0) / rows.length : 0,
+    effective: rows.length,
+    valid: tracks.filter(track => track.ns.some(row => row.ok)).length,
+  };
+}
+
 /** Keep every requested horizon; missing marks are not replaced by another period. */
 export function stageMarkers(
   hours: readonly number[],
   marks: readonly HorizonMark[],
   end: { samples: number; pf: number; minPf: number; effective: number; valid: number },
+  lanes?: ReadonlyMap<number, StageLaneSummary>,
 ): StageEval[] {
   const ordered = [...new Set(hours.filter((hour) => Number.isFinite(hour) && hour > 0))].sort((a, b) => a - b);
   return ordered.map((hour, index) => {
     const mark = marks.find((row) => row.hours === hour);
     const isEnd = index === ordered.length - 1;
+    const laneEvidence = lanes !== undefined;
+    const lane = lanes?.get(hour);
+    const hasLaneSamples = Boolean(lane && lane.samples > 0);
     return {
       id: isEnd ? "end" : index === 0 ? "pre" : "mid",
       hours: hour,
-      pf: isEnd ? end.pf : mark?.pf ?? 0,
+      pf: isEnd ? end.pf : laneEvidence ? (hasLaneSamples ? lane!.pf : 0) : mark?.pf ?? 0,
       wr: mark?.wr ?? 0,
       net: mark?.net ?? 0,
       mdd: mark?.mdd ?? 0,
       trades: mark?.trades ?? 0,
-      ok: isEnd ? end.samples > 0 && end.pf >= end.minPf && Boolean(mark?.ok) : Boolean(mark?.ok),
-      recorded: Boolean(mark) && (!isEnd || end.samples > 0),
-      effective: isEnd ? end.effective : 0,
-      valid: isEnd ? end.valid : 0,
-      pfAvg: isEnd ? end.pf : undefined,
+      ok: isEnd
+        ? end.samples > 0 && end.pf >= end.minPf && Boolean(mark?.ok)
+        : laneEvidence
+          ? Boolean(hasLaneSamples && lane!.effective > 0 && lane!.pf >= end.minPf)
+          : Boolean(mark?.ok),
+      recorded: Boolean(mark) && (isEnd ? end.samples > 0 : !laneEvidence || hasLaneSamples),
+      effective: isEnd ? end.effective : lane?.effective ?? 0,
+      valid: isEnd ? end.valid : lane?.valid ?? 0,
+      pfAvg: isEnd ? end.pf : hasLaneSamples ? lane!.pf : undefined,
     };
   });
 }
@@ -386,19 +467,22 @@ export function evaluateStages(opts?: {
   const marks = report.marks ?? [];
 
   const settled = engine.closed.filter((row) => row.connId === engine.activeConnId && row.validExec === true && !row.protect && !row.examFlat);
-  const laneTracks = overlayLiveTracks(trackLaneEvals(th, kinds, lastNs), settled, th.minPf);
+  const laneTracks = settledLaneTracks(settled, lastNs, th.minPf);
   const effectiveTracks = laneTracks.filter((t) => t.evidence === "settled-identity" && t.effective);
   const valid = laneTracks.filter((t) => t.evidence === "settled-identity" && t.ns.some((r) => r.ok)).length;
   const endRows = effectiveTracks.map((t) => t.ns.find((r) => r.n === lastNs[lastNs.length - 1]) ?? t.ns[t.ns.length - 1]!);
   const endPfAvg = endRows.length ? endRows.reduce((s, r) => s + r.pf, 0) / endRows.length : 0;
   const liveNs = liveLastNEvals(settled, lastNs, th.minPf);
+  const stageLanes = new Map<number, StageLaneSummary>(
+    hours.slice(0, -1).map(hour => [hour, stageLaneSummary(settled, hour, lastNs, th.minPf)] as const),
+  );
   const stages = stageMarkers(hours, marks, {
     samples: endRows.length,
     pf: endPfAvg,
     minPf: th.minPf,
     effective: effectiveTracks.length,
     valid,
-  });
+  }, stageLanes);
 
   const coords: CoordValidate[] = [];
   for (const t of TACTICS) {

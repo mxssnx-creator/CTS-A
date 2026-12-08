@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { liveLastNEvals, overlayLiveTracks, stageMarkers } from "./validate.ts";
+import { liveLastNEvals, overlayLiveTracks, stageLaneSummary, stageMarkers } from "./validate.ts";
 import { DEFAULT_TACTIC_CONFIG } from "./engine.ts";
 import { completeConfigSampleKey, simulateHours, TICKS_PER_HOUR } from "./vst.ts";
 import type { ClosedTrade, HorizonMark, LaneEvalTrack } from "./types.ts";
@@ -93,4 +93,49 @@ test("a quick replay carries Base samples forward without carrying its open orde
   assert.equal(later.some((row) => row.tick - (row.holdTicks ?? 0) <= boundary), false);
   assert.equal(engine.positions.some((position) => position.openedTick <= boundary), false);
   assert.equal(report.settledSlices, later.length);
+});
+
+
+test("each Last-N window uses its own full sample count", () => {
+  const source = {
+    ...track("alpha", "axis"),
+    ns: [
+      { n: 2, pf: 2, wr: 1, net: .04, trades: 2, ok: true },
+      { n: 4, pf: 2, wr: 1, net: .08, trades: 4, ok: true },
+    ],
+  };
+  const own = [
+    close("a", 1, .02, { strategyId: "alpha" }),
+    close("b", 1, .02, { strategyId: "alpha" }),
+  ];
+  const [out] = overlayLiveTracks([source], own, 1);
+  assert.equal(out!.evidence, "settled-identity");
+  assert.equal(out!.ns[0]!.ok, true, "N2 has its own complete window");
+  assert.equal(out!.ns[1]!.ok, false, "N4 remains insufficient");
+  assert.equal(out!.effective, false, "the incomplete largest window cannot qualify the lane");
+});
+
+test("stage PF uses only exact lane closes available by that stage boundary", () => {
+  const settled = [
+    close("a1", 1, .02, { strategyId: "alpha", tactic: "axis", tick: 100 }),
+    close("a2", 1, .02, { strategyId: "alpha", tactic: "axis", tick: 90 }),
+    close("b1", -1, -.05, { strategyId: "alpha", tactic: "trailing", tick: 100 }),
+    close("b2", -1, -.05, { strategyId: "alpha", tactic: "trailing", tick: 90 }),
+    close("a3", -1, -.05, { strategyId: "alpha", tactic: "axis", tick: 500 }),
+    close("a4", -1, -.05, { strategyId: "alpha", tactic: "axis", tick: 450 }),
+  ];
+  const pre = stageLaneSummary(settled, 2, [2], 1.1, 60);
+  const end = stageLaneSummary(settled, 10, [2], 1.1, 60);
+  assert.equal(pre.effective, 1, "the winning Axis lane is independent of the losing trailing lane");
+  assert.equal(pre.valid, 1);
+  assert.ok(pre.pf > 1);
+  assert.equal(end.effective, 0, "later Axis losses invalidate only the later stage");
+  assert.equal(end.samples, 0);
+  const mark = (hours: number) => ({ hours, trades: 10, pf: 9, wr: 1, net: 1, mdd: 0, equity: 10, slExits: 0, tpExits: 10, ok: true, score: 9 });
+  const marks = stageMarkers([2, 10], [mark(2), mark(10)], {
+    samples: end.samples, pf: end.pf, minPf: 1.1, effective: end.effective, valid: end.valid,
+  }, new Map([[2, pre], [10, end]]));
+  assert.equal(marks[0]!.ok, true);
+  assert.ok(marks[0]!.pfAvg! > 1);
+  assert.equal(marks[1]!.ok, false, "the end stage cannot borrow the earlier winning lane");
 });

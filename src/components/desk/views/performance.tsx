@@ -417,14 +417,14 @@ export function PerformanceView() {
         <Panel title="Stage eval · pre / mid / end">
           <p className="mb-3 text-sm text-muted">
             Full historic compute at {stageEval.hours.join("/")}h. Progress last-N {stageEval.lastNs.join("/")} pos evals
-            run independently on every lane (Eval {LAST_N_PROGRESS_META[0]?.n ?? 50} · Valid execute {LAST_N_PROGRESS_META[1]?.n ?? 15} · Disable {LAST_N_PROGRESS_META[2]?.n ?? 12}). End-stage PF average is only effective (active + valid) processings.
+            run independently on every lane (Eval {LAST_N_PROGRESS_META[0]?.n ?? 50} · Valid execute {LAST_N_PROGRESS_META[1]?.n ?? 15} · Disable {LAST_N_PROGRESS_META[2]?.n ?? 12}). Every stage PF average uses only exact settled lanes available at that cutoff; later closes never count backward.
             {stageEval.mirrored ? " Mirrored to Real counted and Live exchange from Valid." : " Live book held until end passes."}
           </p>
           <div className="flex flex-wrap gap-2">
             {stageEval.stages.map((s) => (
               <Pill key={`${s.id}:${s.hours}`} tone={s.ok ? "up" : "neutral"}>
                 {s.id} {s.hours}h · PF {s.recorded !== true ? "—" : s.pf.toFixed(2)}
-                {s.id === "end" ? ` · avg ${s.recorded === true ? s.pfAvg?.toFixed(2) ?? "—" : "—"} · ${s.effective} eff` : ""}
+                {` · lane avg ${s.recorded === true ? s.pfAvg?.toFixed(2) ?? "—" : "—"} · ${s.effective}/${s.valid} eff/valid`}
               </Pill>
             ))}
             <Pill tone={stageEval.endOk ? "up" : "down"}>

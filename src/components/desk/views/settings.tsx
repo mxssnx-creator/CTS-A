@@ -927,7 +927,7 @@ export function SettingsView() {
               {stageEval.stages.map((s) => (
                 <Pill key={`${s.id}:${s.hours}`} tone={s.ok ? "up" : "neutral"}>
                   {s.id} {s.hours}h · PF {s.recorded !== true ? "—" : s.pf.toFixed(2)}
-                  {s.id === "end" ? ` · avg ${s.recorded === true ? s.pfAvg?.toFixed(2) ?? "—" : "—"} · ${s.effective} eff` : ""}
+                  {` · lane avg ${s.recorded === true ? s.pfAvg?.toFixed(2) ?? "—" : "—"} · ${s.effective}/${s.valid} eff/valid`}
                 </Pill>
               ))}
               <Pill tone={stageEval.mirrored ? "up" : "neutral"}>
