@@ -4157,7 +4157,7 @@ export function armUniverse(e: VstEngine, cfg: TacticConfig, _tactic: TacticKind
                       })};
                       relationEvidence.set(relation, evidence);
                       return evidence;
-                    });
+                    }, own[0] && (own[0].ratio ?? 0) < 0 ? (own[0].relateTrial?.size ?? 1) : undefined);
                     relatePlans.set(decisionKey, plan);
                   }
                   relateMultiplier = plan.multiplier;

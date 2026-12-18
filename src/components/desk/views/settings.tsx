@@ -1150,7 +1150,7 @@ export function SettingsView() {
           Increase allocation on qualified post-Base Sets
         </label>
         {relate.enabled && <>
-          <p className="mt-2 text-xs text-muted">Consecutive settled losses increase the next allocation on a qualified Set. A win or flat close resets the step.</p>
+          <p className="mt-2 text-xs text-muted">After a settled loss, the next order is 2.5× that losing position by default, and compounds from the size actually used. A win or flat close resets the step. The multiple is applied to the queued quantity.</p>
           <label className="mt-3 grid gap-1 text-xs">Relation scope
             <select className="rounded border bg-bg p-2" value={relate.scope}
               onChange={event => setRelate({ scope: event.target.value === "overall" ? "overall" : "set" })}>
@@ -1163,7 +1163,7 @@ export function SettingsView() {
               ["activeStep", "Relate Active positions to skip", 0, Math.min(relate.steps, 6), 1],
               ["recoveryMinTrades", "Minimum completed trials at the same loss step", 6, relate.lastN, 1],
               ["recoveryMaxDrawdownRatio", "Maximum recovery drawdown / gross profit", .01, 1, .01],
-              ["ratio", "Increase per step", .2, 6, .2],
+              ["lossVolumeMultiplier", "Volume multiple of the previous losing position", 1, 8, .1],
               ["lastN", "Recent closes", 60, 250, 1],
               ["minTrades", "Minimum closes", 60, relate.lastN, 1],
               ["minPF", "Minimum return PF", 1.01, 10, .01],

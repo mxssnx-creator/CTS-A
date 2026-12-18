@@ -36,6 +36,8 @@ export function relateKeys(context: string, config: string, symbol: string, dire
   }
 }
 
+export const DEFAULT_RELATE_LOSS_VOLUME_MULTIPLIER = 2.5
+
 interface RelateSizingPolicy {
   steps: number
   ratio: number
@@ -44,6 +46,27 @@ interface RelateSizingPolicy {
   minPF: number
   maxMultiplier: number
   activeStep?: number
+  /** Geometric multiple of the previous losing position. Default 2.5. */
+  lossVolumeMultiplier?: number
+}
+
+/** 2.5× by default: the next position is this multiple of the previous losing position. */
+export function relateLossVolumeMultiplier(policy: { lossVolumeMultiplier?: number; ratio: number }): number {
+  const explicit = policy.lossVolumeMultiplier
+  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 1) return explicit
+  return 1 + Math.max(0, policy.ratio)
+}
+
+/** Active loss step: one default multiple of the previous losing position, never a flat base. */
+export function relateMultiplier(level: number, policy: RelateSizingPolicy): number {
+  if (!(level > 0)) return 1
+  return Math.min(policy.maxMultiplier, relateLossVolumeMultiplier(policy))
+}
+
+/** Compound from the volume that was actually used on the previous losing position. */
+export function relateVolumeAfterLoss(previousSize: number, policy: RelateSizingPolicy): number {
+  const prior = Number.isFinite(previousSize) && previousSize >= 1 ? previousSize : 1
+  return Math.min(policy.maxMultiplier, prior * relateLossVolumeMultiplier(policy))
 }
 
 /** Returns the newest consecutive loss count, or null for an unqualified window. */
@@ -64,10 +87,6 @@ export function relateLossLevel(samples: readonly (number | undefined)[], policy
   }
   if (!(gain > loss) || !Number.isFinite(gain + loss) || (loss > 0 && gain / loss < policy.minPF)) return null
   return level
-}
-
-export function relateMultiplier(level: number, policy: RelateSizingPolicy): number {
-  return Math.min(policy.maxMultiplier, (1 + policy.ratio) ** level)
 }
 
 /** Divide additional exposure among relation shares. Inactive shares stay idle. */
