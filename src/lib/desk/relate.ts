@@ -1,6 +1,6 @@
 import { normalizeRelateFactors, RELATE_SOURCES, relateLossLevel, relateMultiplier, weightedRelateAllocation,
   type RelateScope, type RelateSource, type RelateVolumeFactors } from "../../../shared/cts-relate/policy.ts";
-import { consecutiveLosses, DEFAULT_RELATE_RECOVERY_DRAWDOWN, DEFAULT_RELATE_RECOVERY_TRADES,
+import { autoRelateLimit, consecutiveLosses, DEFAULT_RELATE_RECOVERY_DRAWDOWN, DEFAULT_RELATE_RECOVERY_TRADES,
   recoveryQualified, type RelateTrial } from "../../../shared/cts-relate/recovery.ts";
 
 export type RelateTrialStamp = {step: number; size: number};
@@ -78,7 +78,7 @@ export function planRelate(returns: readonly (number | undefined)[], trials: rea
     ...(step > 0 && {trial: {step, size: Math.max(size, relateMultiplier(step, cfg))}}),
     ...(Object.keys(relationTrials).length > 0 && {relationTrials}),
   };
-  return {multiplier: size > 1 && qualifies({returns, trials}, step) ? size : 1, ...evidence};
+  return {multiplier: size > 1 && qualifies({returns, trials}, step) ? Math.min(size, autoRelateLimit(returns, cfg).multiplier) : 1, ...evidence};
 }
 
 /** The exact Set must qualify before any independent relation can allocate exposure. */
